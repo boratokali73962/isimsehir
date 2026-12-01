@@ -816,7 +816,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       if (isHost) Padding(
         padding: const EdgeInsets.only(top: 15),
         child: Wrap(spacing: 10, children: [
-          if (connectedPlayers.length + botCount < 7) _smallBtn("OYUNCU EKLE", Icons.smart_toy, () { setState(() { botCount++; String bid = "BOT_$botCount"; connectedPlayers[bid] = {'name': botNames[botCount % botNames.length], 'avatar': (botCount % 5).toString(), 'isBot': 'true'}; totalScores[bid] = 0; }); HapticFeedback.selectionClick(); _syncPlayers(); }),
+          if (connectedPlayers.length < 7) _smallBtn("OYUNCU EKLE", Icons.smart_toy, () { setState(() { botCount++; String bid = "BOT_$botCount"; connectedPlayers[bid] = {'name': botNames[botCount % botNames.length], 'avatar': (botCount % 5).toString(), 'isBot': 'true'}; totalScores[bid] = 0; }); HapticFeedback.selectionClick(); _syncPlayers(); }),
           if (botCount > 0) _smallBtn("OYUNCU SİL", Icons.remove_circle, () { setState(() { String bid = "BOT_$botCount"; connectedPlayers.remove(bid); totalScores.remove(bid); botCount--; }); HapticFeedback.lightImpact(); _syncPlayers(); }, isRed: true),
         ]),
       ),
@@ -1278,6 +1278,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     } else if (d['action'] == 'SHORTEN_TIMER') {
       setState(() => timeLeft = d['timeLeft']);
     } else if (d['action'] == 'SYNC_SCORES') {
+      _stopTimer();
       setState(() { 
         playerCategoryScores = Map<String, Map<String, int>>.from(d['catScores'].map((k, v) => MapEntry(k, Map<String, int>.from(v))));
         allPlayerAnswers = Map<String, Map<String, String>>.from(d['allAnswers'].map((k, v) => MapEntry(k, Map<String, String>.from(v))));
@@ -1327,9 +1328,16 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     }
   }
 
+  // Yazma süresi bitti ya da herkes cevap verdi: sayacı, kırmızı yanıp sönmeyi ve sesli uyarıları durdur
+  void _stopTimer() {
+    gameTimer?.cancel();
+    _timerAnimCtrl.stop();
+  }
+
   void _checkAllAnswers() {
     if (!widget.isHost) return;
     if (allPlayerAnswers.length >= activePlayerIds.length) {
+      _stopTimer();
       _autoCalculateCategoryScores();
       _send({'action': 'SYNC_SCORES', 'catScores': playerCategoryScores, 'allAnswers': allPlayerAnswers, 'firstToFinish': firstToFinish});
       setState(() { state = GameState.scoring; currentCategoryIndex = 0; });
@@ -1519,10 +1527,39 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     int playerCount = activePlayerIds.length;
     double screenW = MediaQuery.of(context).size.width;
     double screenH = MediaQuery.of(context).size.height;
-    double cardWidth = playerCount > 4 ? (screenW / 2) - 30 : 170;
+    const bg = BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF1A2B1E), Color(0xFF0D140F)]));
+    // Ortadaki kategori göstergesi (ör. "ŞEHİR 2/10")
+    final catBadge = Container(
+      width: 50, height: 50,
+      decoration: BoxDecoration(color: const Color(0xFFDAA520).withValues(alpha: 0.2), shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.6), blurRadius: 8, spreadRadius: 0.5)], border: Border.all(color: const Color(0xFFDAA520).withValues(alpha: 0.5), width: 0.8)),
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Text(cat.toUpperCase(), textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFDAA520), fontSize: 7, fontWeight: FontWeight.w900)),
+        Text("${currentCategoryIndex + 1}/${categories.length}", style: const TextStyle(color: Colors.white38, fontSize: 6)),
+      ]),
+    );
+    // 5 ve daha fazla oyuncu: kartlar üst üste binmesin diye iki sütunlu, kaydırılabilir düzen
+    if (playerCount > 4) {
+      final gridCardWidth = (screenW - 36) / 2;
+      return Container(
+        width: double.infinity, height: double.infinity,
+        decoration: bg,
+        child: SafeArea(child: Column(children: [
+          Padding(padding: const EdgeInsets.only(top: 12), child: catBadge),
+          Expanded(child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: Wrap(spacing: 12, runSpacing: 12, alignment: WrapAlignment.center, children: [
+              for (final pid in activePlayerIds) _playerScoreCard(pid, cat, gridCardWidth),
+            ]),
+          )),
+          Padding(padding: const EdgeInsets.only(bottom: 24, top: 8), child: _scoringActionBtn()),
+        ])),
+      );
+    }
+    // 2-4 oyuncu: masa düzeni (oval). Kart genişliği dar ekranda kenardan taşmayacak şekilde küçülür.
+    double cardWidth = min(170.0, screenW * 0.44 - 10);
     return Container(
       width: double.infinity, height: double.infinity,
-      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF1A2B1E), Color(0xFF0D140F)])),
+      decoration: bg,
       child: Stack(alignment: Alignment.center, children: [
         ...List.generate(playerCount, (i) {
           String pid = activePlayerIds[i];
@@ -1530,14 +1567,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
           double radiusX = screenW * 0.28; double radiusY = screenH * 0.32;
           return Positioned(left: screenW / 2 + cos(angle) * radiusX - (cardWidth / 2), top: screenH / 2 + sin(angle) * radiusY - 80, child: _playerScoreCard(pid, cat, cardWidth));
         }),
-        Container(
-          width: 50, height: 50,
-          decoration: BoxDecoration(color: const Color(0xFFDAA520).withValues(alpha: 0.2), shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.6), blurRadius: 8, spreadRadius: 0.5)], border: Border.all(color: const Color(0xFFDAA520).withValues(alpha: 0.5), width: 0.8)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Text(cat.toUpperCase(), textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFFDAA520), fontSize: 7, fontWeight: FontWeight.w900)),
-            Text("${currentCategoryIndex + 1}/${categories.length}", style: const TextStyle(color: Colors.white38, fontSize: 6)),
-          ]),
-        ),
+        catBadge,
         Positioned(bottom: 40, child: _scoringActionBtn()),
       ]),
     );
@@ -1585,11 +1615,9 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
             ],
             if (widget.isHost) ...[
               const SizedBox(height: 8),
-              Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                _miniScoreBtn(pid, cat, 0, "0", currentScore == 0),
-                _miniScoreBtn(pid, cat, 5, "5", currentScore == 5),
-                _miniScoreBtn(pid, cat, 10, "10", currentScore == 10),
-                _miniScoreBtn(pid, cat, 20, "20", currentScore == 20),
+              Row(children: [
+                for (final v in [0, 5, 10, 20])
+                  Expanded(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: _miniScoreBtn(pid, cat, v, "$v", currentScore == v))),
               ]),
             ],
           ]),
@@ -1602,7 +1630,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     return InkWell(
       onTap: () => _syncManualScore(pid, cat, val),
       child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 4), width: 32,
+        padding: const EdgeInsets.symmetric(vertical: 4),
         decoration: BoxDecoration(color: active ? const Color(0xFFDAA520) : Colors.black26, borderRadius: BorderRadius.circular(6), border: Border.all(color: active ? Colors.white : Colors.white10)),
         child: Center(child: Text(label, style: TextStyle(color: active ? Colors.black : Colors.white70, fontSize: 8, fontWeight: FontWeight.w900))),
       ),
@@ -1721,7 +1749,8 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
         decoration: widget.initialTheme.decoration,
         child: Stack(children: [
           Center(child: ConfettiWidget(confettiController: _confettiCtrl, blastDirectionality: BlastDirectionality.explosive)),
-          Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          // Küçük ekranlarda düğmeler ekran dışında kalmasın diye kaydırılabilir
+          Center(child: SingleChildScrollView(padding: const EdgeInsets.symmetric(vertical: 24), child: Column(mainAxisSize: MainAxisSize.min, children: [
             Text("TUR ${widget.currentRound}", style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white70)),
             const SizedBox(height: 10),
             Text(canSpin ? "ÇARKİFELEĞİ ÇEVİRİN!" : "YÖNETİCİ ÇARKLIYOR...", style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w900, color: Colors.white, letterSpacing: 1)),
@@ -1741,7 +1770,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
                 if (_lastResult is String) ElevatedButton.icon(onPressed: _startWritingPhase, icon: const Icon(Icons.play_arrow), label: const Text("DEVAM ET"), style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF1B5E20), foregroundColor: Colors.white, padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12))),
               ]),
             ),
-          ]),
+          ]))),
         ]),
       ),
     );
