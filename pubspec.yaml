@@ -1,0 +1,38 @@
+name: isim_sehir
+description: "A new Flutter project."
+publish_to: 'none'
+
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.10.8 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.9
+  nearby_connections: ^4.3.0
+  permission_handler: ^12.0.1
+  device_info_plus: ^12.3.0
+  shared_preferences: ^2.5.5
+  flutter_tts: ^4.2.2 # Sesli bildirim için eklendi
+  confetti: ^0.7.0 # Animasyon için eklendi
+  google_mobile_ads: ^5.1.0 # Reklamlar için eklendi
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.13.1
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/images/app icon.jpg"
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/images/app icon.jpg"
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
