@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:nearby_connections/nearby_connections.dart';
+import 'network/game_connection.dart';
+import 'ads/ad_consent.dart';
+import 'game/scoring.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 import 'dart:io';
 import 'dart:ui';
@@ -15,24 +15,22 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  MobileAds.instance.initialize(); // Reklam servisini başlat
-  final deviceInfo = DeviceInfoPlugin();
-  String? deviceId;
-  try {
-    if (Platform.isAndroid) {
-      deviceId = (await deviceInfo.androidInfo).id;
-    } else if (Platform.isIOS) {
-      deviceId = (await deviceInfo.iosInfo).identifierForVendor;
-    }
-  } catch (e) {
-    debugPrint("Device ID error: $e");
-  }
   final prefs = await SharedPreferences.getInstance();
-  final finalId = prefs.getString('unique_device_id') ?? deviceId ?? "P${Random().nextInt(1000000)}";
-  if (!prefs.containsKey('unique_device_id')) {
-    await prefs.setString('unique_device_id', finalId);
+  // Uygulamaya özel rastgele oyuncu kimliği. Telefonun gerçek kimliği (ANDROID_ID) artık paylaşılmıyor.
+  String? playerUid = prefs.getString('player_uid');
+  if (playerUid == null) {
+    playerUid = _randomPlayerId();
+    await prefs.setString('player_uid', playerUid);
+    await prefs.remove('unique_device_id'); // eski, ANDROID_ID tabanlı kimliği sil
   }
-  runApp(MyApp(deviceId: finalId));
+  runApp(MyApp(deviceId: playerUid));
+}
+
+// Oyundan başka hiçbir şeyle bağlantısı olmayan rastgele kimlik üretir (ör. P-8f3k2a9x...).
+String _randomPlayerId() {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  final r = Random.secure();
+  return 'P-${List.generate(16, (_) => chars[r.nextInt(chars.length)]).join()}';
 }
 
 class MyApp extends StatelessWidget {
@@ -77,6 +75,7 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _initializeApp() async {
+    await AdConsent.gatherConsent(); // AB'de reklam izni (GDPR), sonra reklam servisi başlar
     await _requestPermissionsAtStartup();
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) {
@@ -258,7 +257,6 @@ class MainMenuPage extends StatefulWidget {
 }
 
 class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver {
-  final String serviceId = "com.seyma.isimsehir";
   final StreamController<Map<String, dynamic>> _globalMsgStream = StreamController.broadcast();
   
   late String playerId; 
@@ -268,6 +266,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   int selectedAvatarIndex = 0, selectedMinutes = 2, selectedRounds = 3, globalTotalScore = 0;
   LobbyTheme currentTheme = LobbyTheme.classic;
   bool isAdvertising = false, isDiscovering = false, isHost = false;
+  bool _bannerLoaded = false; // reklam yüklenmeden ekranda gösterilmez
   BannerAd? _bannerAd; // Banner değişkeni eklendi
   String? hostId;
   Map<String, String> discoveredDevices = {};
@@ -275,6 +274,8 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   Map<String, Map<String, String>> disconnectedPlayers = {}; // Kopan oyuncuları sakla
   Map<String, int> totalScores = {};
   int botCount = 0;
+  final TextEditingController _nameCtrl = TextEditingController(); // isim kutusu (bir kez olusturulur)
+  Timer? _saveDebounce; // yazma bitince tek seferde kaydetmek icin
   List<String> categories = ["İsim", "Şehir", "Hayvan", "Bitki", "Eşya", "Ülke", "Yemek", "Renk", "Ünlü", "İş/Meslek"];
   final List<String> defaultCats = ["İsim", "Şehir", "Hayvan", "Bitki", "Eşya", "Ülke", "Yemek", "Renk", "Ünlü", "İş/Meslek"];
   
@@ -284,7 +285,9 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _loadBannerAd(); // Banner yükleme eklendi
+    // Reklam izni verildiyse banner'ı yükle (izin sonradan verilirse dinleyici yükler)
+    AdConsent.canShowAds.addListener(_onAdsAllowed);
+    _onAdsAllowed();
     playerId = widget.deviceId; 
     totalScores[playerId] = 0;
     _loadUserData(); 
@@ -308,15 +311,20 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     setState(() => globalTotalScore = prefs.getInt('global_total_score') ?? 0);
   }
 
+  void _onAdsAllowed() {
+    if (AdConsent.canShowAds.value && _bannerAd == null && mounted) _loadBannerAd();
+  }
+
   void _loadBannerAd() {
     _bannerAd = BannerAd(
       adUnitId: 'ca-app-pub-3940256099942544/6300978111', // Test ID
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
-        onAdLoaded: (_) => setState(() {}),
+        onAdLoaded: (_) { if (mounted) setState(() => _bannerLoaded = true); },
         onAdFailedToLoad: (ad, error) {
           ad.dispose();
+          _bannerAd = null; // bozuk reklam ekranda gösterilmesin
           debugPrint("Banner yüklenemedi: $error");
         },
       ),
@@ -325,11 +333,12 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
 
   @override
   void dispose() {
+    AdConsent.canShowAds.removeListener(_onAdsAllowed);
     _bannerAd?.dispose();
+    _nameCtrl.dispose();
+    _saveDebounce?.cancel();
     WidgetsBinding.instance.removeObserver(this);
-    Nearby().stopAdvertising();
-    Nearby().stopDiscovery();
-    Nearby().stopAllEndpoints();
+    gameConnection.stopAll();
     _globalMsgStream.close();
     super.dispose();
   }
@@ -340,6 +349,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       if (mounted) {
         setState(() {
           playerName = p.getString('player_name') ?? "Oyuncu ${Random().nextInt(1000)}";
+          _nameCtrl.text = playerName;
           int avIdx = p.getInt('avatar_index') ?? 0;
           if (avIdx < 0 || avIdx >= avatarList.length) avIdx = 0;
           selectedAvatarIndex = avIdx;
@@ -360,28 +370,30 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     p.setInt('theme_index', currentTheme.index);
   }
 
-  Future<void> _safeSendPayload(String endpointId, Map<String, dynamic> data) async {
-    try {
-      String jsonMsg = jsonEncode(data);
-      await Nearby().sendBytesPayload(
-        endpointId,
-        Uint8List.fromList(utf8.encode(jsonMsg)),
-      );
-    } catch (e) {
-      debugPrint("Gönderim hatası ($endpointId): $e");
+  Future<void> _safeSendPayload(String endpointId, Map<String, dynamic> data) =>
+      gameConnection.send(endpointId, data);
+
+  // Bağlantıda görünen isim: "isim|avatar|oyuncuKimliği|protokolSürümü"
+  String get _localName => "$playerName|$selectedAvatarIndex|$playerId|$kProtocolVersion";
+
+  void _broadcastToAll(Map<String, dynamic> data) {
+    // Oyuncular oyuncu kimliğiyle tutulur; mesaj göndermek için bağlantı kimliği (endpointId) kullanılır.
+    for (var p in connectedPlayers.values) {
+      final eid = p['endpointId'];
+      if (eid != null) _safeSendPayload(eid, data);
     }
   }
 
-  void _broadcastToAll(Map<String, dynamic> data) {
-    for (var id in connectedPlayers.keys) {
-      if (!id.startsWith("BOT_")) {
-        _safeSendPayload(id, data);
-      }
+  // Bağlantı kimliğinden (endpointId) oyuncu kimliğini bulur.
+  String? _pidForEndpoint(String endpointId) {
+    for (var e in connectedPlayers.entries) {
+      if (e.value['endpointId'] == endpointId) return e.key;
     }
+    return null;
   }
 
   void _genLetter() {
-    const l = "ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ";
+    const l = "ABCÇDEFGHIİJKLMNOÖPRSŞTUÜVYZ";
     setState(() => currentSelectedLetter = l[Random().nextInt(l.length)]);
   }
 
@@ -390,28 +402,31 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       if (!await Permission.location.isGranted) {
         await Permission.location.request();
       }
-      bool res = await Nearby().startAdvertising(
-        "$playerName|$selectedAvatarIndex|$playerId",
-        Strategy.P2P_STAR,
-        onConnectionInitiated: onConn,
-        onConnectionResult: (id, status) {
-          if (status == Status.CONNECTED) {
+      bool res = await gameConnection.startHosting(
+        localName: _localName,
+        onConnectionRequest: onConn,
+        onConnectionResult: (id, result) {
+          if (result == ConnResult.connected) {
             if (isHost) _syncPlayers();
-          } else if (status == Status.ERROR) {
+          } else if (result == ConnResult.error) {
             _tip("Bağlantı kurulamadı.");
           }
         },
-        onDisconnected: (id) {
+        onDisconnected: (endpointId) {
+          final pid = _pidForEndpoint(endpointId) ?? endpointId;
           setState(() {
-            if (connectedPlayers.containsKey(id)) {
-              disconnectedPlayers[id] = connectedPlayers[id]!;
-              connectedPlayers.remove(id);
+            if (connectedPlayers.containsKey(pid)) {
+              disconnectedPlayers[pid] = connectedPlayers[pid]!;
+              connectedPlayers.remove(pid);
             }
             if (isHost) _syncPlayers();
           });
-          _showReconnectDialog(id);
+          // Oyun devam ediyorsa: kopan oyuncuyu beklemeyi bırak ve herkese haber ver
+          final Map<String, dynamic> leftMsg = {'action': 'PLAYER_LEFT', 'pid': pid, 'name': disconnectedPlayers[pid]?['name'] ?? 'Bir oyuncu'};
+          _globalMsgStream.add({'id': pid, 'data': leftMsg});
+          _broadcastToAll({...leftMsg, 'from': playerId});
+          _showReconnectDialog(pid);
         },
-        serviceId: serviceId,
       );
       if (res) setState(() { isAdvertising = true; isHost = true; });
     } catch (e) { 
@@ -424,41 +439,58 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       if (!await Permission.location.isGranted) {
         await Permission.location.request();
       }
-      bool res = await Nearby().startDiscovery("$playerName|$selectedAvatarIndex|$playerId", Strategy.P2P_STAR, onEndpointFound: (id, name, sid) => setState(() => discoveredDevices[id] = name), onEndpointLost: (id) => setState(() => discoveredDevices.remove(id)), serviceId: serviceId);
+      bool res = await gameConnection.startDiscovery(
+        localName: _localName,
+        onFound: (id, name) => setState(() => discoveredDevices[id] = name),
+        onLost: (id) => setState(() => discoveredDevices.remove(id)),
+      );
       if (res) setState(() => isDiscovering = true);
     } catch (e) { 
       _tip("Bağlantı Hatası: Bluetooth ve Konum izinlerini (ve Konum Servisini) kontrol edin.");
     }
   }
 
-  void onConn(String id, ConnectionInfo info) {
+  // Uzak tarafın uygulama sürümü bizimkiyle aynı mı? (isim: "isim|avatar|kimlik|sürüm")
+  bool _sameVersion(String endpointName) {
+    final parts = endpointName.split('|');
+    return parts.length >= 4 && parts[3] == '$kProtocolVersion';
+  }
+
+  void onConn(String id, String endpointName) {
+    // Oda doluysa (7 oyuncu) ya da oyuncunun uygulama sürümü farklıysa bağlantıyı reddet
+    if (isHost && (connectedPlayers.length >= 7 || !_sameVersion(endpointName))) {
+      gameConnection.reject(id);
+      return;
+    }
     if (!isHost) hostId = id;
-    Nearby().acceptConnection(id, onPayLoadRecieved: (id, p) {
-      if (p.type == PayloadType.BYTES) {
-        try {
-          final String rawStr = utf8.decode(p.bytes!);
-          final d = jsonDecode(rawStr);
-          _handleIncomingData(id, d);
-        } catch (e) {
-          debugPrint("Gelen veri bozuk: $e");
-        }
-      }
-    });
+    gameConnection.accept(id, onMessage: _handleIncomingData);
     if (isHost) {
-      var parts = info.endpointName.split('|');
+      var parts = endpointName.split('|');
+      if (parts.length < 3) return; // beklenmeyen isim biçimi
+      final pid = parts[2];
       setState(() {
-        connectedPlayers[id] = {'name': parts[0], 'avatar': parts[1], 'playerId': parts[2]};
-        totalScores[parts[2]] = 0;
+        connectedPlayers[pid] = {'name': parts[0], 'avatar': parts[1], 'endpointId': id};
+        totalScores[pid] ??= 0;
       });
     }
   }
 
   void _handleIncomingData(String id, Map<String, dynamic> d) {
+    if (d['v'] != kProtocolVersion) return; // farklı sürümden gelen mesajı yok say
+    if (isHost) {
+      // Yönetici: oyunculardan sadece cevap kabul edilir.
+      // Gönderen, mesajın içinden değil bağlantının kendisinden belirlenir (başkası adına cevap gönderilemez).
+      final pid = _pidForEndpoint(id);
+      if (d['action'] != 'SUBMIT_ANSWERS' || pid == null) return;
+      _globalMsgStream.add({'id': pid, 'data': d});
+      return;
+    }
+    if (id != hostId) return; // Oyuncu: sadece yöneticiden gelen mesajlar dikkate alınır
     if (d['action'] == 'SYNC_PLAYERS') {
       setState(() {
         connectedPlayers = Map<String, Map<String, String>>.from(
           d['players'].map((k, v) => MapEntry(k, Map<String, String>.from(v))),
-        );
+        )..remove(playerId); // listede kendimiz olmasın, diğer herkes (yönetici dahil) olsun
         selectedMinutes = d['minutes'];
         selectedRounds = d['rounds'];
         currentTheme = LobbyTheme.values[d['theme']];
@@ -468,7 +500,8 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     } else if (d['action'] == 'START_GAME') {
       _toGame(d['letter'], d['round'], List<String>.from(d['categories']));
     } else {
-      _globalMsgStream.add({'id': id, 'data': d});
+      final String senderId = d['from'] ?? _pidForEndpoint(id) ?? id;
+      _globalMsgStream.add({'id': senderId, 'data': d});
     }
   }
 
@@ -476,7 +509,11 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     if (!isHost) return;
     _broadcastToAll({
       'action': 'SYNC_PLAYERS',
-      'players': connectedPlayers,
+      'players': {
+        playerId: {'name': playerName, 'avatar': '$selectedAvatarIndex'},
+        for (var e in connectedPlayers.entries)
+          e.key: {for (var f in e.value.entries) if (f.key != 'endpointId') f.key: f.value},
+      },
       'minutes': selectedMinutes,
       'rounds': selectedRounds,
       'theme': currentTheme.index,
@@ -515,27 +552,38 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     String name = disconnectedPlayers[id]?['name'] ?? "Oyuncu";
     showDialog(
       context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A2B1E),
+        title: const Text("OYUNCU AYRILDI", style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
+        content: Text("$name ile bağlantı koptu. Oyun onsuz devam ediyor.", style: const TextStyle(color: Colors.white)),
+        actions: [
+          ElevatedButton(
+            onPressed: () { Navigator.pop(ctx); setState(() => disconnectedPlayers.remove(id)); },
+            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520)),
+            child: const Text("TAMAM", style: TextStyle(color: Colors.black)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Katılan oyuncu: yönetici ile bağlantı koptuğunda
+  void _onHostLost() {
+    stopAll();
+    hostId = null;
+    if (!mounted) return;
+    showDialog(
+      context: context,
       barrierDismissible: false,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF1A2B1E),
         title: const Text("BAĞLANTI KOPTU", style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold)),
-        content: Text("$name ile bağlantı kesildi. Tekrar bağlanmaya çalışılsın mı?", style: const TextStyle(color: Colors.white)),
+        content: const Text("Yönetici ile bağlantı koptu. Ana menüye dönüp tekrar katılabilirsin.", style: TextStyle(color: Colors.white)),
         actions: [
-          TextButton(onPressed: () { Navigator.pop(ctx); setState(() => disconnectedPlayers.remove(id)); }, child: const Text("VAZGEÇ", style: TextStyle(color: Colors.white54))),
           ElevatedButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              if (isHost) {
-                // Host ise reklamı durdurup tekrar açabilir veya discovery başlatabilir
-                stopAll();
-                startAdvertising();
-              } else {
-                stopAll();
-                startDiscovery();
-              }
-            },
+            onPressed: () { Navigator.of(ctx).popUntil((r) => r.isFirst); },
             style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520)),
-            child: const Text("TEKRAR DENE", style: TextStyle(color: Colors.black)),
+            child: const Text("ANA MENÜ", style: TextStyle(color: Colors.black)),
           ),
         ],
       ),
@@ -543,15 +591,15 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   }
 
   void stopAll() {
-    Nearby().stopAdvertising();
-    Nearby().stopDiscovery();
-    Nearby().stopAllEndpoints();
+    hostId = null; // kendimiz ayrıldığımızda "bağlantı koptu" uyarısı çıkmasın
+    gameConnection.stopAll();
     setState(() { isAdvertising = false; isDiscovering = false; isHost = false; connectedPlayers.clear(); discoveredDevices.clear(); botCount = 0; });
   }
 
   void _tip(String m) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m), behavior: SnackBarBehavior.floating)); }
 
-  Widget _buildWoodCard({required Widget child, Color? color, double borderRadius = 20}) {
+  // blur: false -> arkadaki bulanıklık efekti kapalı (çok sayıda kart olan ekranlarda performans için)
+  Widget _buildWoodCard({required Widget child, Color? color, double borderRadius = 20, bool blur = true}) {
     return Container(
       decoration: BoxDecoration(
         color: color ?? const Color(0xFF5C6B3C).withValues(alpha: 0.6),
@@ -564,13 +612,10 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius - 1.5),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-          child: Stack(children: [
-            Positioned.fill(child: Opacity(opacity: 0.03, child: const Icon(Icons.grass, size: 100, color: Colors.white))),
-            Padding(padding: const EdgeInsets.all(12), child: child),
-          ]),
-        ),
+        child: _maybeBlur(blur, Stack(children: [
+          Positioned.fill(child: Opacity(opacity: 0.03, child: const Icon(Icons.grass, size: 100, color: Colors.white))),
+          Padding(padding: const EdgeInsets.all(12), child: child),
+        ])),
       ),
     );
   }
@@ -613,7 +658,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
               _profileCard(),
               if (!isAdvertising && !isDiscovering) _mainActions() else _lobbyView(),
             ]))),
-            if (_bannerAd != null) 
+            if (_bannerAd != null && _bannerLoaded) 
               Container(
                 alignment: Alignment.center,
                 width: _bannerAd!.size.width.toDouble(),
@@ -689,8 +734,12 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
           hintText: "İSİM YAZ...", 
           hintStyle: TextStyle(color: const Color(0xFFE6F0E0).withValues(alpha: 0.3))
         ),
-        onChanged: (v) { setState(() => playerName = v); _saveUserData(); },
-        controller: TextEditingController(text: playerName)..selection = TextSelection.fromPosition(TextPosition(offset: playerName.length)),
+        onChanged: (v) {
+          setState(() => playerName = v);
+          _saveDebounce?.cancel();
+          _saveDebounce = Timer(const Duration(milliseconds: 500), _saveUserData);
+        },
+        controller: _nameCtrl,
       ),
       Image.asset(
         'assets/images/app icon.jpg',
@@ -729,6 +778,17 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     const SizedBox(height: 15),
     _actionBtnWood(onPressed: startDiscovery, label: "ODAYA KATIL", sub: "Kurulu bir oyuna gir", icon: Icons.search, color: const Color(0xFFDAA520)),
     const SizedBox(height: 30),
+    // AB kullanıcıları reklam iznini buradan değiştirebilir (Google tarafından zorunlu)
+    ValueListenableBuilder<bool>(
+      valueListenable: AdConsent.privacyOptionsRequired,
+      builder: (context, required, _) => required
+          ? TextButton.icon(
+              onPressed: AdConsent.showPrivacyOptions,
+              icon: const Icon(Icons.privacy_tip_outlined, color: Colors.white54, size: 16),
+              label: const Text("Gizlilik ayarları", style: TextStyle(color: Colors.white54, fontSize: 12)),
+            )
+          : const SizedBox.shrink(),
+    ),
   ]));
 
   Widget _lobbyView() => Container(
@@ -763,7 +823,17 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       if (isHost && (connectedPlayers.isNotEmpty || botCount > 0)) Padding(padding: const EdgeInsets.only(top: 20), child: _actionBtnWood(onPressed: () { HapticFeedback.heavyImpact(); startGame(); }, label: "OYUNU BAŞLAT", sub: "Herkes hazırsa başla!", icon: Icons.play_arrow, color: const Color(0xFF1B5E20))),
       if (isDiscovering) ...discoveredDevices.entries.map((e) => Padding(
         padding: const EdgeInsets.only(top: 8),
-        child: _buildWoodCard(color: const Color(0xFF1A2B1E), child: ListTile(leading: const Icon(Icons.wifi_tethering, color: Color(0xFFDAA520)), title: Text(e.value.split('|').first, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), trailing: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520), foregroundColor: Colors.black), onPressed: () { HapticFeedback.lightImpact(); Nearby().requestConnection("$playerName|$selectedAvatarIndex|$playerId", e.key, onConnectionInitiated: onConn, onConnectionResult: (id, s) {}, onDisconnected: (id) => setState(() => connectedPlayers.remove(id))); }, child: const Text("Katıl")))),
+        child: _buildWoodCard(color: const Color(0xFF1A2B1E), blur: false, child: ListTile(leading: const Icon(Icons.wifi_tethering, color: Color(0xFFDAA520)), title: Text(e.value.split('|').first, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), trailing: ElevatedButton(style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520), foregroundColor: Colors.black), onPressed: () {
+          HapticFeedback.lightImpact();
+          if (!_sameVersion(e.value)) { _tip("Bu odanın uygulama sürümü farklı. Lütfen iki telefonda da uygulamayı güncelleyin."); return; }
+          gameConnection.requestConnection(
+            localName: _localName,
+            endpointId: e.key,
+            onConnectionRequest: onConn,
+            onConnectionResult: (id, result) { if (result != ConnResult.connected) _tip("Odaya katılınamadı (oda dolu olabilir)."); },
+            onDisconnected: (id) { if (id == hostId) _onHostLost(); },
+          );
+        }, child: const Text("Katıl")))),
       )),
       const SizedBox(height: 20),
       TextButton.icon(onPressed: stopAll, icon: const Icon(Icons.exit_to_app, color: Colors.redAccent), label: const Text("AYRIL", style: TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold, letterSpacing: 1))),
@@ -772,7 +842,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
 
   Widget _smallBtn(String l, IconData i, VoidCallback onTap, {bool isRed = false}) => GestureDetector(
     onTap: onTap,
-    child: _buildWoodCard(color: isRed ? Colors.red.shade900 : Colors.blue.shade900, borderRadius: 12, child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(i, size: 14, color: Colors.white), const SizedBox(width: 5), Text(l, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))])),
+    child: _buildWoodCard(color: isRed ? Colors.red.shade900 : Colors.blue.shade900, borderRadius: 12, blur: false, child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(i, size: 14, color: Colors.white), const SizedBox(width: 5), Text(l, style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold))])),
   );
 
   Widget _settingRowWood(String t, int v, Function(int) onC, int min, int max) => Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
@@ -811,15 +881,33 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
 
   void _showAddCatDialog() {
     TextEditingController c = TextEditingController();
-    showDialog(context: context, builder: (ctx) => AlertDialog(
+    String? errorText;
+    showDialog(context: context, builder: (ctx) => StatefulBuilder(builder: (ctx, setDialogState) => AlertDialog(
       backgroundColor: const Color(0xFF1A2B1E),
       title: const Text("Yeni Kategori", style: TextStyle(color: Color(0xFFE6F0E0))),
-      content: TextField(controller: c, decoration: const InputDecoration(hintText: "Örn: Dizi Karakteri", hintStyle: TextStyle(color: Colors.white24)), maxLength: 15, style: const TextStyle(color: Colors.white)),
+      content: TextField(
+        controller: c,
+        decoration: InputDecoration(hintText: "Örn: Dizi Karakteri", hintStyle: const TextStyle(color: Colors.white24), errorText: errorText),
+        maxLength: 15,
+        style: const TextStyle(color: Colors.white),
+        onChanged: (_) { if (errorText != null) setDialogState(() => errorText = null); },
+      ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("İPTAL", style: TextStyle(color: Colors.white54))),
-        ElevatedButton(onPressed: () { if (c.text.trim().isNotEmpty) { setState(() => categories.add(c.text.trim())); _syncPlayers(); Navigator.pop(ctx); } }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520), foregroundColor: Colors.black), child: const Text("EKLE")),
+        ElevatedButton(onPressed: () {
+          final yeni = c.text.trim();
+          if (yeni.isEmpty) return;
+          // Aynı kategori (büyük/küçük harf ve İ/ı farkı gözetmeden) zaten varsa ekleme
+          if (categories.any((k) => trNormalize(k) == trNormalize(yeni))) {
+            setDialogState(() => errorText = "Bu kategori zaten var");
+            return;
+          }
+          setState(() => categories.add(yeni));
+          _syncPlayers();
+          Navigator.pop(ctx);
+        }, style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDAA520), foregroundColor: Colors.black), child: const Text("EKLE")),
       ],
-    ));
+    )));
   }
 
   Widget _pList() => _buildWoodCard(
@@ -905,7 +993,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   InterstitialAd? _interstitialAd; // Geçiş reklamı değişkeni
 
   final List<String> wheelItems = [
-    "A", "B", "C", "Ç", "D", "E", "F", "G", "Ğ", "H", "I", "İ", "J", "K", "L", "M", "N", "O", "Ö", "P", "R", "S", "Ş", "T", "U", "Ü", "V", "Y", "Z"
+    "A", "B", "C", "Ç", "D", "E", "F", "G", "H", "I", "İ", "J", "K", "L", "M", "N", "O", "Ö", "P", "R", "S", "Ş", "T", "U", "Ü", "V", "Y", "Z"
   ];
 
   Map<String, TextEditingController> ctrls = {};
@@ -944,7 +1032,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     if (currentSpinnerId!.startsWith("BOT_") && widget.isHost) {
       Timer(const Duration(seconds: 2), _spinWheel);
     }
-    _loadInterstitialAd(); // Reklamı önceden belleğe al
+    if (AdConsent.canShowAds.value) _loadInterstitialAd(); // Reklamı önceden belleğe al (izin varsa)
   }
 
   void _loadInterstitialAd() {
@@ -981,7 +1069,8 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     gameTimer?.cancel(); _msgSub?.cancel(); _confettiCtrl.dispose(); _fireworkCtrl.dispose(); _timerAnimCtrl.dispose(); _wheelAnimCtrl.dispose(); super.dispose();
   }
 
-  Widget _buildWoodCard({required Widget child, Color? color, double borderRadius = 20}) {
+  // blur: false -> arkadaki bulanıklık efekti kapalı (çok sayıda kart olan ekranlarda performans için)
+  Widget _buildWoodCard({required Widget child, Color? color, double borderRadius = 20, bool blur = true}) {
     return Container(
       decoration: BoxDecoration(
         color: color ?? const Color(0xFF5C6B3C).withValues(alpha: 0.6),
@@ -994,13 +1083,10 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(borderRadius - 1.5),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5),
-          child: Stack(children: [
-            Positioned.fill(child: Opacity(opacity: 0.03, child: const Icon(Icons.park, size: 100, color: Colors.white))),
-            Padding(padding: const EdgeInsets.all(12), child: child),
-          ]),
-        ),
+        child: _maybeBlur(blur, Stack(children: [
+          Positioned.fill(child: Opacity(opacity: 0.03, child: const Icon(Icons.park, size: 100, color: Colors.white))),
+          Padding(padding: const EdgeInsets.all(12), child: child),
+        ])),
       ),
     );
   }
@@ -1032,23 +1118,19 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   }
 
   void _send(Map<String, dynamic> d) {
+    final msg = {...d, 'from': widget.playerId}; // gönderenin oyuncu kimliği
     if (widget.isHost) {
-      for (var id in widget.connectedPlayers.keys) {
-        if (!id.startsWith("BOT_")) _safeSendPayload(id, d);
+      for (var p in widget.connectedPlayers.values) {
+        final eid = p['endpointId'];
+        if (eid != null) _safeSendPayload(eid, msg);
       }
     } else if (widget.hostId != null) {
-      _safeSendPayload(widget.hostId!, d);
+      _safeSendPayload(widget.hostId!, msg);
     }
   }
 
-  Future<void> _safeSendPayload(String endpointId, Map<String, dynamic> data) async {
-    try {
-      String jsonMsg = jsonEncode(data);
-      await Nearby().sendBytesPayload(endpointId, Uint8List.fromList(utf8.encode(jsonMsg)));
-    } catch (e) {
-      debugPrint("Gönderim hatası ($endpointId): $e");
-    }
-  }
+  Future<void> _safeSendPayload(String endpointId, Map<String, dynamic> data) =>
+      gameConnection.send(endpointId, data);
 
   void _spinWheel() {
     if (_isSpinning) return;
@@ -1065,8 +1147,11 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     setState(() { _isSpinning = true; _lastResult = null; });
     _wheelAnimCtrl.reset();
     final anim = Tween<double>(begin: _wheelRotation, end: rotation).animate(CurvedAnimation(parent: _wheelAnimCtrl, curve: Curves.easeOutCirc));
-    _wheelAnimCtrl.addListener(() { setState(() { _wheelRotation = anim.value; }); });
+    void onTick() { if (mounted) setState(() => _wheelRotation = anim.value); }
+    _wheelAnimCtrl.addListener(onTick);
     _wheelAnimCtrl.forward().then((_) {
+      _wheelAnimCtrl.removeListener(onTick);
+      if (!mounted) return;
       setState(() {
         _isSpinning = false;
         _lastResult = wheelItems[idx];
@@ -1162,7 +1247,16 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     _checkAllAnswers();
   }
 
+  // Oyun mesajlarını hata yakalayıcıyla işler: bozuk bir mesaj uygulamayı bozmaz, yok sayılır.
   void _hGameMsg(Map<String, dynamic> msg) {
+    try {
+      _handleGameMsg(msg);
+    } catch (e) {
+      debugPrint("Oyun mesajı işlenemedi: $e");
+    }
+  }
+
+  void _handleGameMsg(Map<String, dynamic> msg) {
     String id = msg['id']; Map<String, dynamic> d = msg['data'];
     if (d['action'] == 'WHEEL_SPIN') {
       _animateWheel(d['targetIdx'], d['rotation']);
@@ -1187,6 +1281,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
       setState(() { 
         playerCategoryScores = Map<String, Map<String, int>>.from(d['catScores'].map((k, v) => MapEntry(k, Map<String, int>.from(v))));
         allPlayerAnswers = Map<String, Map<String, String>>.from(d['allAnswers'].map((k, v) => MapEntry(k, Map<String, String>.from(v))));
+        firstToFinish = d['firstToFinish'];
         state = GameState.scoring; currentCategoryIndex = 0;
       });
     } else if (d['action'] == 'UPDATE_MANUAL_SCORE') {
@@ -1203,6 +1298,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
       });
     } else if (d['action'] == 'MOVE_TO_ROUND_SUMMARY') {
       setState(() { state = GameState.roundSummary; roundTotals = Map<String, int>.from(d['totals']); cumulativeScores = Map<String, int>.from(d['cumulative']); });
+      _confettiCtrl.play();
     } else if (d['action'] == 'NEXT_ROUND') {
       Navigator.pushReplacement(context, MaterialPageRoute(builder: (c) => GameTablePage(
         gameLetter: d['letter'], currentRound: d['round'], totalRounds: widget.totalRounds,
@@ -1213,9 +1309,19 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
         initialTotalScores: cumulativeScores, onGameEnd: widget.onGameEnd,
         categories: categories, botCount: widget.botCount, hostId: widget.hostId,
       )));
+    } else if (d['action'] == 'PLAYER_LEFT') {
+      final left = d['pid'];
+      if (left is String && left != widget.playerId && activePlayerIds.contains(left)) {
+        widget.connectedPlayers.remove(left);
+        setState(() { activePlayerIds.remove(left); allPlayerAnswers.remove(left); });
+        _tip("${d['name'] ?? 'Bir oyuncu'} oyundan ayrıldı");
+        // Hâlâ cevap bekleniyorsa, kalanlar tamamsa puanlamaya geç
+        if (widget.isHost && (state == GameState.writing || state == GameState.collecting)) _checkAllAnswers();
+      }
     } else if (d['action'] == 'GAME_OVER') {
       _showInterstitialAd(() {
         setState(() { state = GameState.results; });
+        _fireworkCtrl.play();
         _updateGlobalScore();
       });
     }
@@ -1225,25 +1331,18 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     if (!widget.isHost) return;
     if (allPlayerAnswers.length >= activePlayerIds.length) {
       _autoCalculateCategoryScores();
-      _send({'action': 'SYNC_SCORES', 'catScores': playerCategoryScores, 'allAnswers': allPlayerAnswers});
+      _send({'action': 'SYNC_SCORES', 'catScores': playerCategoryScores, 'allAnswers': allPlayerAnswers, 'firstToFinish': firstToFinish});
       setState(() { state = GameState.scoring; currentCategoryIndex = 0; });
     }
   }
 
   void _processBots() {
-    final Map<String, List<String>> mockDb = {
-      'İsim': ['Ali', 'Ayşe', 'Ahmet', 'Bahar', 'Burak'],
-      'Şehir': ['Adana', 'Ankara', 'Antalya', 'Bursa'],
-      'Ülke': ['Almanya', 'ABD', 'Arjantin', 'Brezilya'],
-    };
     for (var bid in widget.connectedPlayers.keys) {
       if (bid.startsWith("BOT_")) {
         Map<String, String> bAns = {};
         for (var c in categories) { 
-          if (Random().nextDouble() < 0.7) {
-            List<String>? options = mockDb[c]?.where((s) => s.toUpperCase().startsWith(currentRoundLetter.toUpperCase())).toList();
-            bAns[c] = (options != null && options.isNotEmpty) ? options[Random().nextInt(options.length)] : currentRoundLetter;
-          } else { bAns[c] = ""; }
+          // %70 ihtimalle cevap verir; uygun kelime bilmiyorsa boş bırakır
+          bAns[c] = Random().nextDouble() < 0.7 ? pickBotAnswer(c, currentRoundLetter, Random()) : "";
         }
         allPlayerAnswers[bid] = bAns;
       }
@@ -1251,30 +1350,12 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   }
 
   void _autoCalculateCategoryScores() {
-    playerCategoryScores.clear();
-    for (var pid in activePlayerIds) { playerCategoryScores[pid] = {}; }
-    for (var cat in categories) {
-      Map<String, List<String>> ansGroups = {};
-      int totalValidAnswers = 0;
-      for (var pid in activePlayerIds) {
-        String a = (allPlayerAnswers[pid]?[cat] ?? "").toLowerCase().trim();
-        if (a.isNotEmpty && a.startsWith(currentRoundLetter.toLowerCase())) {
-          ansGroups.putIfAbsent(a, () => []).add(pid);
-          totalValidAnswers++;
-        } else { playerCategoryScores[pid]![cat] = 0; }
-      }
-      for (var entry in ansGroups.entries) {
-        int points;
-        if (totalValidAnswers == 1) {
-          points = 20; // Sadece bir kişi (geçerli) cevap verdiyse 20 puan
-        } else if (entry.value.length == 1) {
-          points = 10; // Cevap benzersizse 10 puan
-        } else {
-          points = 5;  // Cevap ortaksa 5 puan
-        }
-        for (var pid in entry.value) { playerCategoryScores[pid]![cat] = points; }
-      }
-    }
+    playerCategoryScores = calculateCategoryScores(
+      playerIds: activePlayerIds,
+      categories: categories,
+      answers: allPlayerAnswers,
+      letter: currentRoundLetter,
+    );
   }
 
   void _syncManualScore(String pid, String cat, int score) {
@@ -1403,6 +1484,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     return _buildWoodCard(
       color: isFilled ? const Color(0xFF5C6B3C).withValues(alpha: 0.9) : Colors.black45,
       borderRadius: 20,
+      blur: false,
       child: Row(children: [
         Container(
           width: 45, height: 45,
@@ -1474,6 +1556,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
       child: _buildWoodCard(
         color: isMe ? const Color(0xFF5C6B3C).withValues(alpha: 0.9) : const Color(0xFF1A2B1E).withValues(alpha: 0.9),
         borderRadius: 18,
+        blur: false,
         child: SizedBox(
           width: width - 24,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -1544,6 +1627,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
           }
           _send({'action': 'MOVE_TO_ROUND_SUMMARY', 'totals': totals, 'cumulative': cumulativeScores});
           setState(() { roundTotals = totals; state = GameState.roundSummary; });
+          _confettiCtrl.play();
         }
       }, 
       child: Text(currentCategoryIndex < categories.length - 1 ? "SONRAKİ KATEGORİ" : "TUR SONUCUNU GÖR", style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1))
@@ -1555,7 +1639,6 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     List<String> winners = roundTotals.entries.where((e) => e.value == maxScore).map((e) => e.key).toList();
     bool isDraw = winners.length > 1;
     String winnerText = isDraw ? "DOSTLUK KAZANDI (BERABERE)" : (winners.first == widget.playerId ? "SEN" : (widget.connectedPlayers[winners.first]?['name'] ?? "Oyuncu")).toUpperCase();
-    if (state == GameState.roundSummary) _confettiCtrl.play();
     return Center(child: SingleChildScrollView(
       child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
         Icon(isDraw ? Icons.handshake : Icons.emoji_events, size: 80, color: const Color(0xFFDAA520)),
@@ -1583,13 +1666,17 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
           )),
         const SizedBox(height: 40),
         if (widget.isHost) Padding(padding: const EdgeInsets.symmetric(horizontal: 40), child: _actionBtnWood(
-            onPressed: () {
-              if (widget.currentRound < widget.totalRounds) {
-                const l = "ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ";
-                String nl = l[Random().nextInt(l.length)];
-                _send({'action': 'NEXT_ROUND', 'letter': nl, 'round': widget.currentRound + 1});
-              } else { _send({'action': 'GAME_OVER'}); }
-            }, 
+          onPressed: () {
+            Map<String, dynamic> msg;
+            if (widget.currentRound < widget.totalRounds) {
+              const l = "ABCÇDEFGHIİJKLMNOÖPRSŞTUÜVYZ";
+              msg = {'action': 'NEXT_ROUND', 'letter': l[Random().nextInt(l.length)], 'round': widget.currentRound + 1};
+            } else {
+              msg = {'action': 'GAME_OVER'};
+            }
+            _send(msg);
+            _hGameMsg({'id': widget.playerId, 'data': msg});
+          },
             label: widget.currentRound < widget.totalRounds ? "SONRAKİ TUR" : "ŞAMPİYONU GÖR", sub: "Macera devam ediyor", icon: Icons.arrow_forward, color: const Color(0xFFF57C00),
           )),
       ]),
@@ -1597,7 +1684,6 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   }
 
   Widget _resultsView() {
-    _fireworkCtrl.play();
     var sorted = List<String>.from(activePlayerIds)..sort((a, b) => (cumulativeScores[b] ?? 0).compareTo(cumulativeScores[a] ?? 0));
     int maxScore = cumulativeScores.values.isEmpty ? 0 : cumulativeScores.values.reduce(max);
     List<String> champions = cumulativeScores.entries.where((e) => e.value == maxScore).map((e) => e.key).toList();
@@ -1623,6 +1709,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
             const SizedBox(height: 40),
             Padding(padding: const EdgeInsets.symmetric(horizontal: 50), child: _actionBtnWood(onPressed: () => Navigator.pop(context), label: "ANA MENÜ", sub: "Yeni maceralara atıl", icon: Icons.home, color: const Color(0xFF1A2B1E))),
           ])),
+        Align(alignment: Alignment.topCenter, child: IgnorePointer(child: ConfettiWidget(confettiController: _fireworkCtrl, blastDirectionality: BlastDirectionality.explosive, numberOfParticles: 30, colors: const [Color(0xFFDAA520), Colors.amber, Colors.white, Color(0xFF00FA9A)]))),
       ]),
     );
   }
@@ -1661,6 +1748,9 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   }
 }
 
+Widget _maybeBlur(bool blur, Widget child) =>
+    blur ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 5, sigmaY: 5), child: child) : child;
+
 class _Firefly extends StatefulWidget {
   const _Firefly();
   @override
@@ -1669,18 +1759,35 @@ class _Firefly extends StatefulWidget {
 
 class _FireflyState extends State<_Firefly> with SingleTickerProviderStateMixin {
   late AnimationController _ctrl;
-  late double top, left;
   final Random _rng = Random();
+  // Konum ekran boyutuna göre (-1..1). Hafif bir süzülme hareketi yapar.
+  late final double _x = _rng.nextDouble() * 2 - 1, _y = _rng.nextDouble() * 2 - 1;
+  late final double _dx = (_rng.nextDouble() * 2 - 1) * 0.08, _dy = (_rng.nextDouble() * 2 - 1) * 0.08;
   @override
   void initState() {
     super.initState();
-    top = _rng.nextDouble() * 800; left = _rng.nextDouble() * 400;
-    _ctrl = AnimationController(vsync: this, duration: Duration(seconds: 5 + _rng.nextInt(5)))..addListener(() { setState(() { top += _rng.nextDouble() * 2 - 1; left += _rng.nextDouble() * 2 - 1; }); })..repeat(reverse: true);
+    _ctrl = AnimationController(vsync: this, duration: Duration(seconds: 5 + _rng.nextInt(5)))..repeat(reverse: true);
   }
   @override
   void dispose() { _ctrl.dispose(); super.dispose(); }
   @override
-  Widget build(BuildContext context) { return Positioned(top: top, left: left, child: FadeTransition(opacity: _ctrl, child: Container(width: 4, height: 4, decoration: const BoxDecoration(color: Color(0xFFDAA520), shape: BoxShape.circle, boxShadow: [BoxShadow(color: Color(0xFFDAA520), blurRadius: 10, spreadRadius: 2)])))); }
+  Widget build(BuildContext context) {
+    // setState yok: sadece bu küçük nokta yeniden çizilir (RepaintBoundary)
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: AnimatedBuilder(
+            animation: _ctrl,
+            builder: (context, child) => Align(alignment: Alignment(_x + _dx * _ctrl.value, _y + _dy * _ctrl.value), child: child),
+            child: FadeTransition(
+              opacity: _ctrl,
+              child: Container(width: 4, height: 4, decoration: const BoxDecoration(color: Color(0xFFDAA520), shape: BoxShape.circle, boxShadow: [BoxShadow(color: Color(0xFFDAA520), blurRadius: 10, spreadRadius: 2)])),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class WheelPainter extends CustomPainter {
