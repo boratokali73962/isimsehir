@@ -5,10 +5,8 @@ import 'network/game_connection.dart';
 import 'ads/ad_consent.dart';
 import 'game/scoring.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'dart:async';
 import 'dart:math';
-import 'dart:io';
 import 'dart:ui';
 import 'package:confetti/confetti.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -87,7 +85,6 @@ class _SplashScreenState extends State<SplashScreen> {
 
   Future<void> _initializeApp() async {
     await AdConsent.gatherConsent(); // AB'de reklam izni (GDPR), sonra reklam servisi başlar
-    await _requestPermissionsAtStartup();
     await Future.delayed(const Duration(seconds: 2));
     if (mounted) {
       Navigator.pushReplacement(
@@ -95,20 +92,6 @@ class _SplashScreenState extends State<SplashScreen> {
         MaterialPageRoute(builder: (c) => MainMenuPage(deviceId: widget.deviceId))
       );
     }
-  }
-
-  Future<void> _requestPermissionsAtStartup() async {
-    List<Permission> permissions = [
-      Permission.location,
-      Permission.locationWhenInUse,
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.bluetoothAdvertise,
-    ];
-    if (Platform.isAndroid) {
-      permissions.add(Permission.nearbyWifiDevices);
-    }
-    await permissions.request();
   }
 
   @override
@@ -304,17 +287,6 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
     _loadUserData(); 
     _loadGlobalScore();
     _genLetter(); 
-    _requestAllPermissions(); 
-  }
-
-  Future<void> _requestAllPermissions() async {
-    await [
-      Permission.location,
-      Permission.bluetoothScan,
-      Permission.bluetoothConnect,
-      Permission.bluetoothAdvertise,
-      Permission.nearbyWifiDevices,
-    ].request();
   }
 
   void _loadGlobalScore() async {
@@ -410,9 +382,6 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
 
   void startAdvertising() async {
     try {
-      if (!await Permission.location.isGranted) {
-        await Permission.location.request();
-      }
       bool res = await gameConnection.startHosting(
         localName: _localName,
         onConnectionRequest: onConn,
@@ -439,25 +408,30 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
           _showReconnectDialog(pid);
         },
       );
-      if (res) setState(() { isAdvertising = true; isHost = true; });
+      if (res) {
+        setState(() { isAdvertising = true; isHost = true; });
+      } else {
+        _tip("Oda kurulamadı: Wi-Fi'ye ya da bir telefonun hotspot'una bağlı olduğundan emin ol.");
+      }
     } catch (e) { 
-      _tip("Bağlantı Hatası: Lütfen Bluetooth ve Konum izinlerini/servislerini kontrol edin.");
+      _tip("Oda kurulamadı: Wi-Fi'ye ya da bir telefonun hotspot'una bağlı olduğundan emin ol.");
     }
   }
 
   void startDiscovery() async {
     try {
-      if (!await Permission.location.isGranted) {
-        await Permission.location.request();
-      }
       bool res = await gameConnection.startDiscovery(
         localName: _localName,
         onFound: (id, name) => setState(() => discoveredDevices[id] = name),
         onLost: (id) => setState(() => discoveredDevices.remove(id)),
       );
-      if (res) setState(() => isDiscovering = true);
+      if (res) {
+        setState(() => isDiscovering = true);
+      } else {
+        _tip("Oda aranamadı: Wi-Fi'ye ya da bir telefonun hotspot'una bağlı olduğundan emin ol.");
+      }
     } catch (e) { 
-      _tip("Bağlantı Hatası: Bluetooth ve Konum izinlerini (ve Konum Servisini) kontrol edin.");
+      _tip("Oda aranamadı: Wi-Fi'ye ya da bir telefonun hotspot'una bağlı olduğundan emin ol.");
     }
   }
 
