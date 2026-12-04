@@ -51,9 +51,9 @@
 	<array>
 		<string>_isimsehir._tcp</string>
 	</array>
-	<!-- AdMob: iOS uygulaması AdMob'da açılınca gerçek kimlikle değiştir. Şimdilik Google'ın iOS test kimliği. -->
+	<!-- AdMob iOS uygulama kimliği (İsim Şehir iOS) -->
 	<key>GADApplicationIdentifier</key>
-	<string>ca-app-pub-3940256099942544~1458791619</string>
+	<string>ca-app-pub-4717589894933048~6578467622</string>
 	<key>SKAdNetworkItems</key>
 	<array>
 		<dict>
