@@ -6,6 +6,7 @@ import 'ads/ad_consent.dart';
 import 'game/scoring.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
 import 'package:confetti/confetti.dart';
@@ -15,12 +16,17 @@ import 'package:google_mobile_ads/google_mobile_ads.dart';
 // AdMob reklam birimleri. Geliştirirken (debug) Google'ın test reklamları,
 // Play Store sürümünde (release) gerçek reklamlar gösterilir.
 // Kendi gerçek reklamına tıklamak AdMob hesabının askıya alınmasına yol açabilir.
-const String kBannerAdUnitId = kDebugMode
-    ? 'ca-app-pub-3940256099942544/6300978111' // Google test banner
-    : 'ca-app-pub-4717589894933048/9886680911';
-const String kInterstitialAdUnitId = kDebugMode
-    ? 'ca-app-pub-3940256099942544/1033173712' // Google test geçiş reklamı
-    : 'ca-app-pub-4717589894933048/2008190894';
+// iPhone: AdMob'da iOS uygulaması açılana kadar her zaman Google'ın iOS test reklamları.
+final String kBannerAdUnitId = Platform.isIOS
+    ? 'ca-app-pub-3940256099942544/2934735716' // Google iOS test banner
+    : kDebugMode
+        ? 'ca-app-pub-3940256099942544/6300978111' // Google test banner
+        : 'ca-app-pub-4717589894933048/9886680911';
+final String kInterstitialAdUnitId = Platform.isIOS
+    ? 'ca-app-pub-3940256099942544/4411468910' // Google iOS test geçiş reklamı
+    : kDebugMode
+        ? 'ca-app-pub-3940256099942544/1033173712' // Google test geçiş reklamı
+        : 'ca-app-pub-4717589894933048/2008190894';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
