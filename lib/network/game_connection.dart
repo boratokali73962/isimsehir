@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:nearby_connections/nearby_connections.dart';
 
+import 'wifi_game_connection.dart';
+
 /// Oyun mesajlarının biçim sürümü.
 /// Mesajların yapısı (alan adları, akış) değişirse bu sayıyı 1 artır.
 /// Farklı sürümdeki oyuncular birbirine bağlanamaz ve "güncelle" uyarısı görür.
@@ -14,8 +16,8 @@ enum ConnResult { connected, rejected, error }
 /// Bağlantı katmanı. Oyun ekranları sadece bu arayüzü kullanır,
 /// hangi teknolojiyle (Nearby, Wi-Fi, ...) bağlanıldığını bilmez.
 ///
-/// Android: [NearbyGameConnection] (Bluetooth + Wi-Fi Direct, internet gerekmez).
-/// iOS için ileride aynı arayüzle bir Wi-Fi sürümü yazılıp [gameConnection]'a atanacak.
+/// [WifiGameConnection]: aynı Wi-Fi ağı / hotspot üzerinden, Android ve iPhone birlikte (internet gerekmez).
+/// [NearbyGameConnection]: Bluetooth + Wi-Fi Direct, sadece Android (1.0 sürümü bunu kullanıyordu).
 abstract class GameConnection {
   /// Oda kurar ve başkalarının bulabilmesi için yayın yapar.
   Future<bool> startHosting({
@@ -54,8 +56,8 @@ abstract class GameConnection {
   Future<void> stopAll();
 }
 
-/// Uygulamanın kullandığı bağlantı. iOS desteği eklenince platforma göre seçilecek.
-GameConnection gameConnection = NearbyGameConnection();
+/// Uygulamanın kullandığı bağlantı. Android ve iPhone birlikte oynayabilsin diye her iki platformda Wi-Fi.
+GameConnection gameConnection = WifiGameConnection();
 
 /// Google Nearby Connections ile bağlantı (sadece Android).
 class NearbyGameConnection implements GameConnection {

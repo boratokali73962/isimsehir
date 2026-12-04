@@ -17,6 +17,7 @@ dependencies:
   flutter_tts: ^4.2.2 # Sesli bildirim için eklendi
   confetti: ^0.7.0 # Animasyon için eklendi
   google_mobile_ads: ^5.1.0 # Reklamlar için eklendi
+  bonsoir: ^7.1.5 # iOS + Android Wi-Fi oda bulma (Bonjour)
 
 dev_dependencies:
   flutter_test:
