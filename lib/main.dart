@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'network/game_connection.dart';
 import 'ads/ad_consent.dart';
@@ -12,6 +13,16 @@ import 'dart:ui';
 import 'package:confetti/confetti.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:google_mobile_ads/google_mobile_ads.dart';
+
+// AdMob reklam birimleri. Geliştirirken (debug) Google'ın test reklamları,
+// Play Store sürümünde (release) gerçek reklamlar gösterilir.
+// Kendi gerçek reklamına tıklamak AdMob hesabının askıya alınmasına yol açabilir.
+const String kBannerAdUnitId = kDebugMode
+    ? 'ca-app-pub-3940256099942544/6300978111' // Google test banner
+    : 'ca-app-pub-4717589894933048/9886680911';
+const String kInterstitialAdUnitId = kDebugMode
+    ? 'ca-app-pub-3940256099942544/1033173712' // Google test geçiş reklamı
+    : 'ca-app-pub-4717589894933048/2008190894';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -317,7 +328,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
 
   void _loadBannerAd() {
     _bannerAd = BannerAd(
-      adUnitId: 'ca-app-pub-3940256099942544/6300978111', // Test ID
+      adUnitId: kBannerAdUnitId,
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
@@ -1037,7 +1048,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
 
   void _loadInterstitialAd() {
     InterstitialAd.load(
-      adUnitId: 'ca-app-pub-3940256099942544/1033173712', // Test ID
+      adUnitId: kInterstitialAdUnitId,
       request: const AdRequest(),
       adLoadCallback: InterstitialAdLoadCallback(
         onAdLoaded: (ad) => _interstitialAd = ad,
