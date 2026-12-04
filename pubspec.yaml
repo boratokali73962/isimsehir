@@ -34,5 +34,8 @@ flutter_launcher_icons:
 
 flutter:
   uses-material-design: true
+  config:
+    # google_mobile_ads sadece CocoaPods destekliyor; Swift Package Manager kapalı olmalı (iOS)
+    enable-swift-package-manager: false
   assets:
     - assets/images/
