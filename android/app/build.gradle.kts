@@ -53,9 +53,20 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // key.properties varsa gerçek anahtarla, yoksa (geçici olarak) deneme anahtarıyla imzala
+            // key.properties varsa gerçek anahtarla imzala. Yoksa aşağıdaki kontrol yayın derlemesini durdurur.
             signingConfig = if (keystorePropertiesFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
+    }
+}
+
+// Yayın (release) derlemesi key.properties olmadan yapılmasın: Play Console deneme anahtarıyla imzalı dosyayı reddeder.
+gradle.taskGraph.whenReady {
+    val releaseBuild = allTasks.any { it.name.contains("Release") }
+    if (releaseBuild && !keystorePropertiesFile.exists()) {
+        throw GradleException(
+            "android/key.properties bulunamadı! Yayın dosyası gerçek imza anahtarıyla imzalanamaz. " +
+                "key.properties ve .jks dosyasını yerine koyup tekrar dene."
+        )
     }
 }
 
