@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
 import 'network/game_connection.dart';
 import 'ads/ad_consent.dart';
+import 'ads/ad_keeper.dart';
 import 'game/scoring.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -23,6 +24,22 @@ const String kBannerAdUnitId = kDebugMode
 const String kInterstitialAdUnitId = kDebugMode
     ? 'ca-app-pub-3940256099942544/1033173712' // Google test geçiş reklamı
     : 'ca-app-pub-4717589894933048/2008190894';
+
+// Geçiş reklamı tur ekranının dışında saklanır: ilk turda yüklenen reklam oyun sonuna kadar kaybolmaz.
+final AdKeeper<InterstitialAd> _gameInterstitial = AdKeeper(
+  load: (onLoaded, onFailed) => InterstitialAd.load(
+    adUnitId: kInterstitialAdUnitId,
+    request: const AdRequest(),
+    adLoadCallback: InterstitialAdLoadCallback(
+      onAdLoaded: onLoaded,
+      onAdFailedToLoad: (error) {
+        debugPrint('Geçiş reklamı yüklenemedi: $error');
+        onFailed();
+      },
+    ),
+  ),
+  dispose: (ad) => ad.dispose(),
+);
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -279,6 +296,8 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   bool isAdvertising = false, isDiscovering = false, isHost = false;
   bool _bannerLoaded = false; // reklam yüklenmeden ekranda gösterilmez
   BannerAd? _bannerAd; // Banner değişkeni eklendi
+  Timer? _bannerRetry; // yüklenemeyen banner'ı yeniden dener
+  int _bannerFailures = 0;
   String? hostId;
   Map<String, String> discoveredDevices = {};
   Map<String, Map<String, String>> connectedPlayers = {};
@@ -332,11 +351,15 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
       size: AdSize.banner,
       request: const AdRequest(),
       listener: BannerAdListener(
-        onAdLoaded: (_) { if (mounted) setState(() => _bannerLoaded = true); },
+        onAdLoaded: (_) { _bannerFailures = 0; if (mounted) setState(() => _bannerLoaded = true); },
         onAdFailedToLoad: (ad, error) {
           ad.dispose();
           _bannerAd = null; // bozuk reklam ekranda gösterilmesin
           debugPrint("Banner yüklenemedi: $error");
+          if (!mounted) return;
+          setState(() => _bannerLoaded = false);
+          _bannerRetry?.cancel();
+          _bannerRetry = Timer(adRetryDelay(++_bannerFailures), _onAdsAllowed);
         },
       ),
     )..load();
@@ -345,6 +368,7 @@ class _MainMenuPageState extends State<MainMenuPage> with WidgetsBindingObserver
   @override
   void dispose() {
     AdConsent.canShowAds.removeListener(_onAdsAllowed);
+    _bannerRetry?.cancel();
     _bannerAd?.dispose();
     _nameCtrl.dispose();
     _saveDebounce?.cancel();
@@ -1001,7 +1025,6 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
   String? currentSpinnerId;
   List<String> activePlayerIds = [];
   String currentRoundLetter = "";
-  InterstitialAd? _interstitialAd; // Geçiş reklamı değişkeni
 
   final List<String> wheelItems = [
     "A", "B", "C", "Ç", "D", "E", "F", "G", "H", "I", "İ", "J", "K", "L", "M", "N", "O", "Ö", "P", "R", "S", "Ş", "T", "U", "Ü", "V", "Y", "Z"
@@ -1043,23 +1066,13 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
     if (currentSpinnerId!.startsWith("BOT_") && widget.isHost) {
       Timer(const Duration(seconds: 2), _spinWheel);
     }
-    if (AdConsent.canShowAds.value) _loadInterstitialAd(); // Reklamı önceden belleğe al (izin varsa)
-  }
-
-  void _loadInterstitialAd() {
-    InterstitialAd.load(
-      adUnitId: kInterstitialAdUnitId,
-      request: const AdRequest(),
-      adLoadCallback: InterstitialAdLoadCallback(
-        onAdLoaded: (ad) => _interstitialAd = ad,
-        onAdFailedToLoad: (error) => debugPrint('Geçiş reklamı yüklenemedi: $error'),
-      ),
-    );
+    if (AdConsent.canShowAds.value) _gameInterstitial.ensureLoaded(); // Reklamı önceden belleğe al (izin varsa)
   }
 
   void _showInterstitialAd(VoidCallback onComplete) {
-    if (_interstitialAd != null) {
-      _interstitialAd!.fullScreenContentCallback = FullScreenContentCallback(
+    final ad = _gameInterstitial.take();
+    if (ad != null) {
+      ad.fullScreenContentCallback = FullScreenContentCallback(
         onAdDismissedFullScreenContent: (ad) {
           ad.dispose();
           onComplete();
@@ -1069,7 +1082,7 @@ class _GameTablePageState extends State<GameTablePage> with TickerProviderStateM
           onComplete();
         },
       );
-      _interstitialAd!.show();
+      ad.show();
     } else {
       onComplete();
     }
